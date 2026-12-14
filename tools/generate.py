@@ -73,12 +73,29 @@ def main():
         die("no modules selected")
 
     keep, perms, entries, deps = [], set(), [], {}
-    services, receivers = [], []
+    services, receivers, activities = [], [], []
     for m in modules:
         mid = m["id"] if isinstance(m, dict) else m
         title = (m.get("title") if isinstance(m, dict) else None) or mid
         icon = (m.get("icon") if isinstance(m, dict) else None) or "\U0001F9E9"
         custom = m.get("custom") if isinstance(m, dict) else None
+        # A module may ship its own bundle: screen.js plus native sources.
+        bundle = os.path.join(ROOT, "modules", mid)
+        if os.path.isdir(bundle):
+            src_screen = os.path.join(bundle, "screen.js")
+            if os.path.exists(src_screen):
+                os.makedirs(MODDIR, exist_ok=True)
+                shutil.copyfile(src_screen, os.path.join(MODDIR, mid + ".js"))
+            native_dir = os.path.join(bundle, "native")
+            if os.path.isdir(native_dir):
+                pkg = mid.replace("-", "")
+                dest = os.path.join(MAIN, "java", "com", "hellbuilder", "app", "modules", pkg)
+                os.makedirs(dest, exist_ok=True)
+                for kt in os.listdir(native_dir):
+                    if kt.endswith(".kt"):
+                        shutil.copyfile(os.path.join(native_dir, kt), os.path.join(dest, kt))
+                print("included native code for module: " + mid)
+
         js_path = os.path.join(MODDIR, mid + ".js")
         meta = {}
         meta_path = os.path.join(MODDIR, mid + ".json")
@@ -118,6 +135,12 @@ def main():
         services.append(svc)
     for rcv in shared.get("receivers") or []:
         receivers.append(rcv)
+    for act in shared.get("activities") or []:
+        activities.append(act)
+    for m in modules:
+        if isinstance(m, dict):
+            for act in (m.get("manifest") or {}).get("activities") or []:
+                activities.append(act)
 
     if not keep:
         die("no valid modules in config")
@@ -182,11 +205,19 @@ def main():
             if c.get("foregroundServiceType"):
                 attrs.append('android:foregroundServiceType="%s"' % c["foregroundServiceType"])
             actions = c.get("actions") or []
+            data_el = c.get("data") or {}
             if actions:
                 out.append('        <%s %s>' % (kind, " ".join(attrs)))
                 out.append('            <intent-filter>')
                 for a in actions:
                     out.append('                <action android:name="%s" />' % a)
+                if data_el:
+                    attrs_d = []
+                    if data_el.get("scheme"):
+                        attrs_d.append('android:scheme="%s"' % data_el["scheme"])
+                    if data_el.get("host"):
+                        attrs_d.append('android:host="%s"' % data_el["host"])
+                    out.append('                <data %s />' % " ".join(attrs_d))
                 out.append('            </intent-filter>')
                 out.append('        </%s>' % kind)
             else:
@@ -196,11 +227,12 @@ def main():
     # A launcher alias that starts disabled never shows an icon at all, which is
     # what an app that hides itself needs. Android 13 leaves a transparent
     # placeholder if the alias was enabled first and then disabled.
-    alias_enabled = "false" if "hide-icon" in keep else "true"
+    alias_enabled = "true"
     manifest = (
         manifest_tpl.replace("__PERMISSIONS__", perm_lines)
         .replace("__ALIAS_ENABLED__", alias_enabled)
         .replace("__SERVICES__", component_xml("service", services))
+        .replace("__ACTIVITIES__", component_xml("activity", activities))
         .replace("__RECEIVERS__", component_xml("receiver", receivers))
     )
     with open(os.path.join(MAIN, "AndroidManifest.xml"), "w", encoding="utf-8") as fh:
